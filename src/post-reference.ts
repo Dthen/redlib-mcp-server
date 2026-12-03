@@ -52,6 +52,14 @@ export interface PostReference {
   urlCommentSort?: 'confidence' | 'top' | 'new' | 'controversial' | 'old';
 }
 
+/** Typed input-reference rejection; message text is unchanged. */
+export class PostReferenceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PostReferenceError';
+  }
+}
+
 type CommentSort = NonNullable<PostReference['urlCommentSort']>;
 
 const COMMENT_SORTS: readonly CommentSort[] = [
@@ -100,7 +108,7 @@ const SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):/;
 const HTTP_URL = /^https?:\/\//i;
 
 function reject(reason: string): never {
-  throw new Error(`Unsupported post reference (${reason})`);
+  throw new PostReferenceError(`Unsupported post reference (${reason})`);
 }
 
 function parseIdToken(token: string | undefined): string | undefined {

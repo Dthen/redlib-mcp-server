@@ -56,6 +56,8 @@ export interface RequestContext {
   base: RedlibBase;
   fetch?: FetchLike;
   limits?: Partial<RedlibLimits>;
+  /** Caller cancellation, composed with the operation deadline. */
+  signal?: AbortSignal;
 }
 
 export interface RedlibRequest {
@@ -390,11 +392,24 @@ async function consume(
   }
 }
 
+/** Compose a caller signal with the helper's own deadline controller. */
+function linkCallerSignal(controller: AbortController, caller?: AbortSignal): () => void {
+  if (!caller) return () => {};
+  const abort = (): void => controller.abort();
+  if (caller.aborted) {
+    controller.abort();
+    return () => {};
+  }
+  caller.addEventListener("abort", abort, { once: true });
+  return () => caller.removeEventListener("abort", abort);
+}
+
 /** Fetch one page within its own operation budget. */
 export async function fetchRedlibHtml(context: RequestContext, request: RedlibRequest): Promise<string> {
   const limits = mergeLimits(context.limits);
   const fetchImpl: FetchLike = context.fetch ?? (nodeFetch as unknown as FetchLike);
   const controller = new AbortController();
+  const unlinkCaller = linkCallerSignal(controller, context.signal);
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -415,6 +430,7 @@ export async function fetchRedlibHtml(context: RequestContext, request: RedlibRe
     return html;
   } finally {
     clearTimeout(timer);
+    unlinkCaller();
   }
 }
 
@@ -432,6 +448,7 @@ export async function fetchRedlibHtmlPair(
   const limits = mergeLimits(context.limits);
   const fetchImpl: FetchLike = context.fetch ?? (nodeFetch as unknown as FetchLike);
   const controller = new AbortController();
+  const unlinkCaller = linkCallerSignal(controller, context.signal);
   let timedOut = false;
   let firstError: unknown;
   const timer = setTimeout(() => {
@@ -478,5 +495,6 @@ export async function fetchRedlibHtmlPair(
     ];
   } finally {
     clearTimeout(timer);
+    unlinkCaller();
   }
 }

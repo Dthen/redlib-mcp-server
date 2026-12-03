@@ -59,6 +59,8 @@ export interface FetchPostHtmlOptions {
   commentSort?: CommentSort;
   fetch?: FetchLike;
   limits?: Partial<PostFetchLimits>;
+  /** Caller cancellation composed with this operation's own deadline. */
+  signal?: AbortSignal;
 }
 
 export interface FetchPostHtmlResult {
@@ -79,11 +81,14 @@ export type PostFetchErrorCode =
 /** Typed fetch failure so callers can distinguish redirect/limit/timeout/oversize. */
 export class PostFetchError extends Error {
   readonly code: PostFetchErrorCode;
+  /** Upstream HTTP status when the failure is a final `http-status`. */
+  readonly status?: number;
 
-  constructor(code: PostFetchErrorCode, message: string) {
-    super(message);
+  constructor(code: PostFetchErrorCode, message: string, status?: number, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'PostFetchError';
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -175,16 +180,16 @@ function resolveRedirect(
 
 function mapFetchError(error: unknown, limits: PostFetchLimits, timedOut: boolean): PostFetchError {
   if (timedOut) {
-    return new PostFetchError('timeout', `Fetch exceeded the ${limits.timeoutMs}ms timeout`);
+    return new PostFetchError('timeout', `Fetch exceeded the ${limits.timeoutMs}ms timeout`, undefined, error);
   }
   const err = error as { type?: string; name?: string; message?: string } | undefined;
   if (err?.type === 'max-size') {
-    return new PostFetchError('too-large', `Response body exceeded ${limits.maxBodyBytes} bytes`);
+    return new PostFetchError('too-large', `Response body exceeded ${limits.maxBodyBytes} bytes`, undefined, error);
   }
   if (err?.name === 'AbortError' || err?.type === 'aborted') {
-    return new PostFetchError('timeout', `Fetch exceeded the ${limits.timeoutMs}ms timeout`);
+    return new PostFetchError('timeout', `Fetch exceeded the ${limits.timeoutMs}ms timeout`, undefined, error);
   }
-  return new PostFetchError('network', err?.message ?? String(error));
+  return new PostFetchError('network', err?.message ?? String(error), undefined, error);
 }
 
 export async function fetchPostHtml(
@@ -199,8 +204,19 @@ export async function fetchPostHtml(
 
   // One controller for the whole operation: every request, the fallback,
   // redirects and body consumption share this signal and its single timer.
+  // A caller signal is composed in; it never replaces the deadline.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), limits.timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, limits.timeoutMs);
+  const callerSignal = options.signal;
+  const abortFromCaller = (): void => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort();
+    else callerSignal.addEventListener('abort', abortFromCaller, { once: true });
+  }
   const visited = new Set<string>();
 
   let expectedPostId = ref.expectedPostId;
@@ -225,7 +241,7 @@ export async function fetchPostHtml(
           size: limits.maxBodyBytes,
         });
       } catch (error) {
-        throw mapFetchError(error, limits, controller.signal.aborted);
+        throw mapFetchError(error, limits, timedOut);
       }
 
       const status = response.status;
@@ -269,18 +285,19 @@ export async function fetchPostHtml(
       if (status < 200 || status >= 300) {
         disposeBody(response);
         const reason = response.statusText ? `: ${response.statusText}` : '';
-        throw new PostFetchError('http-status', `Redlib returned ${status}${reason}`);
+        throw new PostFetchError('http-status', `Redlib returned ${status}${reason}`, status);
       }
 
       let html: string;
       try {
         html = await response.text();
       } catch (error) {
-        throw mapFetchError(error, limits, controller.signal.aborted);
+        throw mapFetchError(error, limits, timedOut);
       }
       return expectedPostId === undefined ? { html } : { html, expectedPostId };
     }
   } finally {
     clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', abortFromCaller);
   }
 }

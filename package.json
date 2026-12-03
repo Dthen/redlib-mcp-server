@@ -5,6 +5,7 @@
   "type": "module",
   "main": "dist/index.js",
   "bin": {
+    "redlib": "dist/cli/index.js",
     "redlib-mcp-server": "dist/index.js"
   },
   "files": [
